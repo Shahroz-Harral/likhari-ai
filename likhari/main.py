@@ -190,6 +190,8 @@ def apply_config(
     # Push-to-talk hotkey rebind
     if ptt is not None and "hotkey" in cfg:
         ptt.set_key(cfg["hotkey"])
+    if ptt is not None and "toggle_hotkey" in cfg:
+        ptt.set_toggle_key(cfg["toggle_hotkey"])
 
     # Start-on-login
     want = bool(cfg.get("start_on_login", False))
@@ -524,8 +526,23 @@ def main(argv: Optional[list] = None) -> int:
         if config.get("overlay_enabled", True):
             hud.show_processing()
 
+    def on_toggle() -> None:
+        toggle_label = str(ptt.toggle_key_spec).replace("Key.", "")
+        log.info("Hands-free toggle mode active. Press %s again to stop.", toggle_label)
+        try:
+            hud.set_status_text(f"🎙 Hands-free ({toggle_label} to stop)")
+        except Exception:  # noqa: BLE001
+            pass
+
     initial_hotkey = config.get("hotkey", "Key.alt_r")
-    ptt = PushToTalk(on_press=on_press, on_release=on_release, key=initial_hotkey)
+    initial_toggle_hotkey = config.get("toggle_hotkey", "Key.alt_r+Key.space")
+    ptt = PushToTalk(
+        on_press=on_press,
+        on_release=on_release,
+        key=initial_hotkey,
+        toggle_key=initial_toggle_hotkey,
+        on_toggle=on_toggle,
+    )
     ptt.start()
     apply_config(app, config, recorder, ptt)
 
@@ -619,8 +636,9 @@ def main(argv: Optional[list] = None) -> int:
     tray.start()
 
     log.info(
-        "Ready. Hold %s to record. Ctrl+C to quit.",
+        "Ready. Hold %s to record (or press %s to toggle). Ctrl+C to quit.",
         str(ptt.key_spec).replace("Key.", ""),
+        str(ptt.toggle_key_spec).replace("Key.", ""),
     )
 
     try:

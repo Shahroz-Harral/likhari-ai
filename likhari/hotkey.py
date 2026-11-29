@@ -30,19 +30,32 @@ log = logging.getLogger("likhari.hotkey")
 
 class PushToTalk:
     """Listens for a global hotkey and invokes on_press / on_release callbacks
-    when the key transitions to and from the held state."""
+    when the key transitions to and from the held state.
+
+    Also supports an optional hands-free toggle chord (e.g. ``Key.alt_r+Key.space``):
+    pressing the chord while holding the PTT key promotes the recording to
+    toggle mode (releasing the PTT key keeps recording), and pressing the chord
+    again stops recording and invokes ``on_release``.
+    """
 
     def __init__(
         self,
         on_press: Callable[[], None],
         on_release: Callable[[], None],
         key: Optional[Any] = None,
+        toggle_key: Optional[str] = "Key.alt_r+Key.space",
+        on_toggle: Optional[Callable[[], None]] = None,
     ) -> None:
         self._on_press = on_press
         self._on_release = on_release
+        self._on_toggle = on_toggle
         self._key_spec = str(key) if key else "Key.alt_r"
         self._key = self._resolve_key(key or keyboard.Key.alt_r)
+        self._toggle_spec = toggle_key if toggle_key is not None else "Key.alt_r+Key.space"
+        self._toggle_mod, self._toggle_trig = self._resolve_combo(self._toggle_spec)
         self._held = False
+        self._mod_held = False
+        self._mode = "idle"  # "idle" | "ptt" | "toggle"
         self._lock = threading.Lock()
         self._listener: Optional[Any] = None
 
@@ -54,6 +67,15 @@ class PushToTalk:
     def key_spec(self) -> str:
         return self._key_spec
 
+    @property
+    def toggle_key_spec(self) -> str:
+        return self._toggle_spec
+
+    @property
+    def is_toggle_mode(self) -> bool:
+        with self._lock:
+            return self._mode == "toggle"
+
     def set_key(self, key_spec) -> None:
         """Update the hotkey dynamically without restarting."""
         new_key = self._resolve_key(key_spec)
@@ -63,10 +85,43 @@ class PushToTalk:
                 return
             self._key = new_key
             self._held = False
+            if self._mode == "ptt":
+                self._mode = "idle"
         log.info("Push-to-talk hotkey updated to %s.", self._key)
 
+    def set_toggle_key(self, key_spec: Optional[str]) -> None:
+        """Update the hands-free toggle hotkey dynamically without restarting."""
+        spec = key_spec if key_spec is not None else "none"
+        new_mod, new_trig = self._resolve_combo(spec)
+        with self._lock:
+            self._toggle_spec = str(spec)
+            if self._toggle_mod == new_mod and self._toggle_trig == new_trig:
+                return
+            self._toggle_mod = new_mod
+            self._toggle_trig = new_trig
+            self._mod_held = False
+        log.info("Toggle hotkey updated to %s.", self._toggle_spec)
+
+    @classmethod
+    def _resolve_combo(
+        cls, key_spec: Optional[str]
+    ) -> tuple[Optional[keyboard.Key], Optional[keyboard.Key]]:
+        if not key_spec or not isinstance(key_spec, str):
+            return None, None
+        clean = key_spec.strip()
+        if not clean or clean.lower() == "none" or "+" not in clean:
+            return None, None
+        mod_part, trig_part = clean.split("+", 1)
+        mod_key = cls._resolve_key(mod_part, default=None)
+        trig_key = cls._resolve_key(trig_part, default=None)
+        if mod_key is None or trig_key is None:
+            return None, None
+        return mod_key, trig_key
+
     @staticmethod
-    def _resolve_key(key_spec) -> keyboard.Key:
+    def _resolve_key(
+        key_spec, default: Optional[keyboard.Key] = keyboard.Key.alt_r
+    ) -> Optional[keyboard.Key]:
         if isinstance(key_spec, keyboard.Key):
             return key_spec
         if isinstance(key_spec, str):
@@ -84,7 +139,7 @@ class PushToTalk:
                 return getattr(keyboard.Key, clean)
             except AttributeError:
                 pass
-        return keyboard.Key.alt_r
+        return default
 
     def start(self) -> None:
         if self._listener is not None:
@@ -136,45 +191,95 @@ class PushToTalk:
         keyboard.Key.alt_gr,
     }
 
-    def _matches_key(self, key, for_release: bool = False) -> bool:
-        if key == self._key:
+    def _matches_target(
+        self, key, target: Optional[keyboard.Key], for_release: bool = False
+    ) -> bool:
+        if target is None:
+            return False
+        if key == target:
             return True
         # On many non-US layouts (German, French, Nordic, …) Windows and
         # Linux/X11 report the physical Right Alt key as AltGr. Treat it as
         # the same physical key for both press and release. (On macOS
         # pynput defines alt_gr as an alias of alt_r, so this is a no-op.)
-        if self._key == keyboard.Key.alt_r and key == keyboard.Key.alt_gr:
+        if target == keyboard.Key.alt_r and key == keyboard.Key.alt_gr:
             return True
         # On macOS and Windows, release events for Alt/Option keys may be
         # dispatched as generic Key.alt or Key.alt_gr instead of Key.alt_r.
         # If the target hotkey is an Alt variant, accept any Alt variant on release.
-        if for_release and self._key in self._ALT_KEYS and key in self._ALT_KEYS:
+        if for_release and target in self._ALT_KEYS and key in self._ALT_KEYS:
             return True
         return False
 
-    def _handle_press(self, key) -> None:  # noqa: ANN001
-        if not self._matches_key(key, for_release=False):
+    def _matches_key(self, key, for_release: bool = False) -> bool:
+        return self._matches_target(key, self._key, for_release=for_release)
+
+    def _invoke_callback(self, fn: Optional[Callable[[], None]], name: str) -> None:
+        if fn is None:
             return
-        with self._lock:
-            if self._held:
-                return
-            self._held = True
         try:
-            self._on_press()
+            fn()
         except Exception:  # noqa: BLE001
-            log.exception("on_press handler failed")
+            log.exception("%s handler failed", name)
+
+    def _handle_press(self, key) -> None:  # noqa: ANN001
+        toggle_action: Optional[str] = None
+        start_ptt = False
+
+        with self._lock:
+            if self._matches_target(key, self._toggle_mod, for_release=False):
+                self._mod_held = True
+
+            if (
+                self._toggle_mod is not None
+                and self._toggle_trig is not None
+                and self._mod_held
+                and self._matches_target(key, self._toggle_trig, for_release=False)
+            ):
+                if self._mode == "ptt":
+                    self._mode = "toggle"
+                    self._held = False
+                    toggle_action = "enter"
+                elif self._mode == "idle":
+                    self._mode = "toggle"
+                    self._held = False
+                    toggle_action = "start"
+                else:
+                    self._mode = "idle"
+                    self._held = False
+                    toggle_action = "stop"
+            elif self._matches_target(key, self._key, for_release=False):
+                if self._mode == "idle":
+                    self._mode = "ptt"
+                    self._held = True
+                    start_ptt = True
+
+        if toggle_action == "enter":
+            self._invoke_callback(self._on_toggle, "on_toggle")
+            return
+        if toggle_action == "start":
+            self._invoke_callback(self._on_press, "on_press")
+            self._invoke_callback(self._on_toggle, "on_toggle")
+            return
+        if toggle_action == "stop":
+            self._invoke_callback(self._on_release, "on_release")
+            return
+        if start_ptt:
+            self._invoke_callback(self._on_press, "on_press")
 
     def _handle_release(self, key) -> None:  # noqa: ANN001
-        if not self._matches_key(key, for_release=True):
-            return
+        stop_ptt = False
         with self._lock:
-            if not self._held:
-                return
-            self._held = False
-        try:
-            self._on_release()
-        except Exception:  # noqa: BLE001
-            log.exception("on_release handler failed")
+            if self._matches_target(key, self._toggle_mod, for_release=True):
+                self._mod_held = False
+            if self._matches_target(key, self._key, for_release=True):
+                self._held = False
+                if self._mode == "ptt":
+                    self._mode = "idle"
+                    stop_ptt = True
+
+        if stop_ptt:
+            self._invoke_callback(self._on_release, "on_release")
 
 
 # ---------------------------------------------------------------------------
@@ -208,6 +313,7 @@ _EVDEV_KEYMAP = [
     ("KEY_LEFTMETA", "cmd"),
     ("KEY_RIGHTSHIFT", "shift_r"),
     ("KEY_LEFTSHIFT", "shift"),
+    ("KEY_SPACE", "space"),
 ] + [(f"KEY_F{i}", f"f{i}") for i in range(1, 21)]
 
 

@@ -72,6 +72,15 @@ HOTKEY_CHOICES = [
     ("F2", "Key.f2"),
 ]
 
+TOGGLE_HOTKEY_CHOICES = [
+    ("Right Alt / Option + Space", "Key.alt_r+Key.space"),
+    ("Left Alt / Option + Space", "Key.alt_l+Key.space"),
+    ("Right Control + Space", "Key.ctrl_r+Key.space"),
+    ("Left Control + Space", "Key.ctrl_l+Key.space"),
+    ("Right Command + Space", "Key.cmd_r+Key.space"),
+    ("Disabled", "none"),
+]
+
 WHISPER_MODELS = ["tiny", "base", "small", "medium"]
 TIER_CHOICES = ["auto", "groq", "ollama", "rule"]
 
@@ -139,6 +148,7 @@ class SettingsWindow:
 
         # Widget variables (populated now that root exists)
         self._hotkey_var = tk.StringVar(master=root)
+        self._toggle_hotkey_var = tk.StringVar(master=root)
         self._pre_roll_var = tk.IntVar(master=root)
         self._mic_var = tk.StringVar(master=root)
         self._overlay_var = tk.BooleanVar(master=root)
@@ -190,18 +200,29 @@ class SettingsWindow:
         hotkey_box.grid(row=0, column=1, sticky="w", pady=(0, 6))
         hotkey_box.bind("<<ComboboxSelected>>", lambda e: self._mark_dirty())
 
+        # Hands-free toggle hotkey
+        ttk.Label(frame, text="Hands-free toggle hotkey").grid(
+            row=1, column=0, sticky="w", pady=6
+        )
+        toggle_box = ttk.Combobox(
+            frame, textvariable=self._toggle_hotkey_var, state="readonly",
+            values=[label for label, _ in TOGGLE_HOTKEY_CHOICES], width=28,
+        )
+        toggle_box.grid(row=1, column=1, sticky="w", pady=6)
+        toggle_box.bind("<<ComboboxSelected>>", lambda e: self._mark_dirty())
+
         # Pre-roll
         ttk.Label(frame, text="Pre-roll buffer (ms)").grid(
-            row=1, column=0, sticky="w", pady=6
+            row=2, column=0, sticky="w", pady=6
         )
         slider = ttk.Scale(
             frame, from_=0, to=1000, orient="horizontal",
             variable=self._pre_roll_var, length=240,
             command=lambda v: self._mark_dirty(),
         )
-        slider.grid(row=1, column=1, sticky="we", pady=6)
+        slider.grid(row=2, column=1, sticky="we", pady=6)
         self._pre_roll_value_label = ttk.Label(frame, text="0 ms", width=8)
-        self._pre_roll_value_label.grid(row=1, column=2, sticky="w")
+        self._pre_roll_value_label.grid(row=2, column=2, sticky="w")
         self._pre_roll_var.trace_add(
             "write", lambda *_: self._pre_roll_value_label.configure(
                 text=f"{int(self._pre_roll_var.get())} ms"
@@ -210,27 +231,27 @@ class SettingsWindow:
 
         # Microphone
         ttk.Label(frame, text="Active input microphone").grid(
-            row=2, column=0, sticky="w", pady=6
+            row=3, column=0, sticky="w", pady=6
         )
         self._mic_choices = self._list_input_devices()
         mic_box = ttk.Combobox(
             frame, textvariable=self._mic_var, state="readonly",
             values=[label for label, _ in self._mic_choices], width=36,
         )
-        mic_box.grid(row=2, column=1, sticky="we", pady=6)
+        mic_box.grid(row=3, column=1, sticky="we", pady=6)
         mic_box.bind("<<ComboboxSelected>>", lambda e: self._mark_dirty())
 
         # Overlay toggle
         ttk.Checkbutton(
             frame, text="Show floating overlay while recording",
             variable=self._overlay_var, command=self._mark_dirty,
-        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=6)
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=6)
 
         # Start on login
         ttk.Checkbutton(
             frame, text="Start Likhari when I log in",
             variable=self._start_on_login_var, command=self._mark_dirty,
-        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=6)
+        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=6)
 
         frame.columnconfigure(1, weight=1)
 
@@ -449,6 +470,12 @@ class SettingsWindow:
             HOTKEY_CHOICES[0][0],
         )
         self._hotkey_var.set(hk_label)
+        thk = cfg.get("toggle_hotkey", "Key.alt_r+Key.space")
+        thk_label = next(
+            (label for label, key in TOGGLE_HOTKEY_CHOICES if key == thk),
+            TOGGLE_HOTKEY_CHOICES[0][0],
+        )
+        self._toggle_hotkey_var.set(thk_label)
         self._pre_roll_var.set(int(cfg.get("pre_roll_ms", 0)))
         # Mic: match by device index stored in config
         self._current_device_index = cfg.get("input_device")
@@ -621,6 +648,12 @@ class SettingsWindow:
             HOTKEY_CHOICES[0][1],
         )
         cfg["hotkey"] = hk_key
+        thk_label = self._toggle_hotkey_var.get()
+        thk_key = next(
+            (key for label, key in TOGGLE_HOTKEY_CHOICES if label == thk_label),
+            TOGGLE_HOTKEY_CHOICES[0][1],
+        )
+        cfg["toggle_hotkey"] = thk_key
         cfg["pre_roll_ms"] = int(self._pre_roll_var.get())
         # Mic: index from combobox label
         mic_label = self._mic_var.get()

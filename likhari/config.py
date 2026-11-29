@@ -28,6 +28,7 @@ def default_config() -> Dict[str, Any]:
     """Return the default configuration as a fresh dict."""
     return {
         "hotkey": "Key.alt_r",
+        "toggle_hotkey": "Key.alt_r+Key.space",
         "pre_roll_ms": 0,
         "input_device": None,        # None = auto; else int index or name substring
         "overlay_enabled": True,
