@@ -24,6 +24,8 @@ BUNDLE_ID = "com.likhari.dictation"
 
 
 _LAUNCHER_C = r"""
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,10 +61,19 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    /* execv: python -m likhari.main [argv[1:]...] */
+    PyConfig config;
+    PyConfig_InitPythonConfig(&config);
+    PyStatus status = PyConfig_SetBytesString(&config, &config.program_name, python_bin);
+    if (PyStatus_Exception(status)) {
+        PyConfig_Clear(&config);
+        return 1;
+    }
+
+    /* Build argv: [python_bin, "-m", "likhari.main", argv[1:]...] */
     int new_argc = 3 + (argc > 1 ? argc - 1 : 0);
     char **new_argv = (char **)calloc((size_t)(new_argc + 1), sizeof(char *));
     if (!new_argv) {
+        PyConfig_Clear(&config);
         return 1;
     }
     new_argv[0] = (char *)python_bin;
@@ -73,9 +84,23 @@ int main(int argc, char **argv) {
     }
     new_argv[new_argc] = NULL;
 
-    execv(python_bin, new_argv);
-    perror("execv");
-    return 1;
+    status = PyConfig_SetBytesArgv(&config, new_argc, new_argv);
+    if (PyStatus_Exception(status)) {
+        PyConfig_Clear(&config);
+        free(new_argv);
+        return 1;
+    }
+
+    status = Py_InitializeFromConfig(&config);
+    PyConfig_Clear(&config);
+    if (PyStatus_Exception(status)) {
+        free(new_argv);
+        return 1;
+    }
+
+    int rc = Py_RunMain();
+    free(new_argv);
+    return rc;
 }
 """
 
@@ -226,13 +251,25 @@ def build_app(
         tf.write(c_src)
         c_path = tf.name
     try:
+        base_prefix = Path(python_bin.resolve().parent.parent)
+        py_inc = base_prefix / "include" / "python3.12"
+        py_lib = base_prefix / "lib"
+
         clt_clang = Path("/Library/Developer/CommandLineTools/usr/bin/clang")
         clang_bin = str(clt_clang) if clt_clang.exists() else "/usr/bin/clang"
         clang_cmd = [clang_bin, "-O2"]
         clt_sdk = Path("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk")
         if clt_clang.exists() and clt_sdk.exists():
             clang_cmd += ["-isysroot", str(clt_sdk)]
-        clang_cmd += ["-o", str(exe_path), c_path]
+        clang_cmd += [
+            f"-I{py_inc}",
+            f"-L{py_lib}",
+            f"-Wl,-rpath,{py_lib}",
+            "-lpython3.12",
+            "-o",
+            str(exe_path),
+            c_path,
+        ]
         subprocess.run(clang_cmd, check=True)
     finally:
         os.unlink(c_path)

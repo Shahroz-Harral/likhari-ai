@@ -55,7 +55,33 @@ if sys.platform == "darwin":
         NSStatusBar,
         NSStatusItem,
     )
-    from Foundation import NSObject  # type: ignore[import-not-found]
+    from Foundation import NSData, NSObject  # type: ignore[import-not-found]
+
+
+    def _make_macos_nsimage(muted: bool = False) -> Optional[NSImage]:
+        """Convert the Pillow microphone icon into an 18x18 macOS template NSImage."""
+        try:
+            import io
+
+            pil_img = _make_icon_image(muted=muted)
+            if muted:
+                from PIL import ImageDraw
+
+                draw = ImageDraw.Draw(pil_img)
+                draw.line((12, 52, 52, 12), fill=(120, 120, 130, 255), width=5)
+            buf = io.BytesIO()
+            pil_img.save(buf, format="PNG")
+            raw = buf.getvalue()
+            ns_data = NSData.dataWithBytes_length_(raw, len(raw))
+            ns_img = NSImage.alloc().initWithData_(ns_data)
+            if ns_img is None:
+                return None
+            ns_img.setSize_((18.0, 18.0))
+            ns_img.setTemplate_(True)
+            return ns_img
+        except Exception:  # noqa: BLE001
+            log.debug("Failed to build NSImage tray icon", exc_info=True)
+            return None
 
     class _MacosTrayDelegate(NSObject):  # type: ignore[misc]
         """Bridges NSMenuItem actions back to Python callbacks."""
@@ -117,15 +143,28 @@ if sys.platform == "darwin":
             self._status_text = status_text
             self._build()
 
-        def _build(self) -> None:
-            bar = NSStatusBar.systemStatusBar()
-            self._status_item = bar.statusItemWithLength_(-1.0)
+        def _apply_button_icon(self) -> None:
+            if self._status_item is None:
+                return
             try:
                 btn = self._status_item.button()
-                if btn is not None:
-                    btn.setTitle_("🎙")
+                if btn is None:
+                    return
+                muted = self._is_muted()
+                ns_img = _make_macos_nsimage(muted=muted)
+                if ns_img is not None:
+                    btn.setImage_(ns_img)
+                    btn.setTitle_("")
+                else:
+                    btn.setTitle_("🔇" if muted else "🎙")
             except Exception:  # noqa: BLE001
                 pass
+
+        def _build(self) -> None:
+            bar = NSStatusBar.systemStatusBar()
+            # NSSquareStatusItemLength (-2.0) reserves a native square icon slot.
+            self._status_item = bar.statusItemWithLength_(-2.0)
+            self._apply_button_icon()
 
             menu = NSMenu.alloc().init()
             # Status (informational, disabled)
@@ -169,12 +208,7 @@ if sys.platform == "darwin":
             if self._status_item is None:
                 return
             self._status_menu_item.setTitle_(self._status_text())
-            try:
-                self._status_item.button().setTitle_(
-                    "🔇" if self._is_muted() else "🎙"
-                )
-            except Exception:  # noqa: BLE001
-                pass
+            self._apply_button_icon()
 
         def stop(self) -> None:
             if self._status_item is not None:
