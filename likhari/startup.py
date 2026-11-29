@@ -83,7 +83,19 @@ def _enable_macos() -> None:
     plist_path = _macos_plist_path()
     plist_path.parent.mkdir(parents=True, exist_ok=True)
 
-    python = sys.executable
+    app_bundle = os.environ.get("LIKHARI_APP_BUNDLE")
+    if app_bundle and Path(app_bundle, "Contents", "MacOS", "Likhari").exists():
+        program_args = f"""    <array>
+        <string>{Path(app_bundle, "Contents", "MacOS", "Likhari")}</string>
+    </array>"""
+    else:
+        python = sys.executable
+        program_args = f"""    <array>
+        <string>{python}</string>
+        <string>-m</string>
+        <string>likhari.main</string>
+    </array>"""
+
     project_root = _project_root()
 
     content = f"""<?xml version="1.0" encoding="UTF-8"?>
@@ -93,11 +105,7 @@ def _enable_macos() -> None:
     <key>Label</key>
     <string>{SERVICE_ID}</string>
     <key>ProgramArguments</key>
-    <array>
-        <string>{python}</string>
-        <string>-m</string>
-        <string>likhari.main</string>
-    </array>
+{program_args}
     <key>WorkingDirectory</key>
     <string>{project_root}</string>
     <key>RunAtLoad</key>

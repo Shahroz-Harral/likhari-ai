@@ -59,6 +59,9 @@ def accessibility_hint() -> str:
     """Human-readable target the user must enable in System Settings → Accessibility."""
     import os
 
+    app_bundle = os.environ.get("LIKHARI_APP_BUNDLE")
+    if app_bundle:
+        return app_bundle
     exe = os.path.realpath(sys.executable)
     term = os.environ.get("TERM_PROGRAM") or os.environ.get("__CFBundleIdentifier")
     if term:
